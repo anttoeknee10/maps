@@ -1,0 +1,301 @@
+---
+title: "An American Mosaic"
+subtitle: "Mapping the self-reported ancestry of communities across the United States"
+author: "Anthony Gao and Antigravity"
+date: "July 2026"
+format:
+  html:
+    theme: cosmo
+    toc: false
+    code-fold: true
+    code-summary: "Show Code"
+    fig-width: 12
+    fig-height: 9
+    self-contained: false
+execute:
+  echo: false
+  warning: false
+  message: false
+  cache: true
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+library(tidyverse)
+library(sf)
+library(leaflet)
+library(showtext)
+library(ggtext)
+library(scales)
+library(tigris)
+
+# 1. Load pre-computed spatial datasets (pre-dissolved, pre-shifted, and pre-projected)
+# This completely eliminates heavy spatial transformations during render time.
+vars_clean <- readRDS("data/ancestry_vars.rds")
+us_tracts_shifted <- readRDS("data/us_tracts_shifted.rds")
+us_counties_shifted <- readRDS("data/us_counties_shifted.rds")
+us_states_shifted <- readRDS("data/us_states_shifted.rds")
+us_counties_wgs84 <- readRDS("data/us_counties_wgs84.rds")
+us_states_wgs84 <- readRDS("data/us_states_wgs84.rds")
+
+# 2. Identify the Top 8 Dominant Ancestry Groups Nationwide
+dominant_counts <- us_tracts_shifted |> 
+  st_drop_geometry() |> 
+  filter(estimate > 0) |> 
+  count(ancestry_label, sort = TRUE)
+
+top_groups <- head(dominant_counts$ancestry_label, 8)
+
+# Recode legend groups for tracts (static map)
+us_tracts_shifted <- us_tracts_shifted |> 
+  mutate(
+    legend_group = if_else(
+      ancestry_label %in% top_groups, 
+      ancestry_label, 
+      if_else(estimate == 0, "None Reported", "Other")
+    )
+  )
+
+# Recode legend groups for counties (interactive map)
+us_counties_wgs84 <- us_counties_wgs84 |> 
+  mutate(
+    legend_group = if_else(
+      ancestry_label %in% top_groups, 
+      ancestry_label, 
+      if_else(estimate == 0, "None Reported", "Other")
+    )
+  )
+
+# 3. Define custom NYT-style muted, sophisticated color palette
+palette_colors <- c(
+  "German" = "#edc948",              # Muted Gold (Midwest)
+  "English" = "#f28e2b",             # Muted Orange/Ochre (West/New England)
+  "Irish" = "#4e79a7",               # Slate Blue (Northeast)
+  "American" = "#ff9da7",            # Muted Rose (South/Appalachia)
+  "Italian" = "#e15759",             # Terracotta Red (Northeast urban pockets)
+  "Subsaharan African:" = "#59a14f", # Sage Green (South/Urban areas)
+  "West Indian (except Hispanic groups):" = "#76b7b2", # Muted Teal/Blue (NY Metro/Florida)
+  "Polish" = "#b07aa1",              # Muted Plum (Great Lakes)
+  "Other" = "#bab0ac",               # Muted Grey for all other ancestries
+  "None Reported" = "#e8e8e8"        # Very light grey for empty tracts
+)
+
+# Align clean names for legend output
+names(palette_colors) <- str_remove_all(names(palette_colors), ":$")
+
+# Clean labels in data frames to match palette names
+us_tracts_shifted <- us_tracts_shifted |> 
+  mutate(legend_group = str_remove_all(legend_group, ":$"))
+
+us_counties_wgs84 <- us_counties_wgs84 |> 
+  mutate(legend_group = str_remove_all(legend_group, ":$"))
+```
+
+This visualization showcases the distribution of self-reported ancestries across the United States. Drawing from the Census Bureau’s 2018–2022 American Community Survey (ACS) 5-Year Estimates, the maps reveal how historical settlement patterns, regional immigration waves, and local communities shape the demographic landscape of America.
+
+Explore the two versions below: the **Static Map** replicates a publication-ready print layout showing granular Census Tracts, while the **Interactive Map** allows you to explore America at the County level, hovering to see detailed local breakdowns.
+
+::: {.panel-tabset}
+
+## Static Map (Editorial Print Style)
+
+This map replicates the visual design and typography choices seen in *The New York Times* graphics. It shows the dominant (plurality) ancestry reported in each census tract. Alaska, Hawaii, and Puerto Rico are shifted and scaled to fit neatly in the inset positions at the bottom-left of the map.
+
+```{r}
+#| label: static-map
+#| fig-width: 12
+#| fig-height: 9
+#| dev: png
+#| dpi: 300
+
+# Load Google Fonts for the NYT Aesthetic
+font_add_google("Libre Franklin", "franklin")
+font_add_google("Lora", "lora")
+showtext_auto()
+
+# Build the ggplot (using pre-shifted geometries)
+ggplot() +
+  # 1. Base Tract Polygons (no outlines for individual tracts at national scale)
+  geom_sf(
+    data = us_tracts_shifted, 
+    aes(fill = legend_group), 
+    color = NA
+  ) +
+  # 2. County Overlay Borders (very thin and faint)
+  geom_sf(
+    data = us_counties_shifted, 
+    fill = NA, 
+    color = "#ffffff", 
+    linewidth = 0.02,
+    alpha = 0.3
+  ) +
+  # 3. State Overlay Borders (solid dark lines for structural reference)
+  geom_sf(
+    data = us_states_shifted, 
+    fill = NA, 
+    color = "#222222", 
+    linewidth = 0.25
+  ) +
+  # 4. Muted Custom Palette
+  scale_fill_manual(
+    values = palette_colors,
+    name = "Dominant Ancestry Group"
+  ) +
+  # 5. Set coordinate system bounds
+  coord_sf(datum = NA) +
+  # 6. Graph Title & Typography
+  labs(
+    title = "An American Mosaic: Ancestry Pluralities across the United States",
+    subtitle = "The most commonly reported ancestry in each Census Tract, excluding general categories like 'Other groups' and 'Unclassified'.<br>Clear regional clusters appear, such as German in the Midwest, American in the South, and English in the West.",
+    caption = "Source: U.S. Census Bureau, American Community Survey (2018–2022) 5-Year Estimates. Visualized in R using ggplot2.",
+    x = NULL, y = NULL
+  ) +
+  # 7. Apply NYT theme adjustments
+  theme_minimal(base_family = "franklin") +
+  theme(
+    # Backgrounds
+    plot.background = element_rect(fill = "#F9F9F9", color = NA),
+    panel.background = element_rect(fill = "#F9F9F9", color = NA),
+    panel.grid = element_blank(),
+    
+    # Text styles
+    plot.title = element_markdown(family = "lora", face = "bold", size = 16, color = "#121212", margin = margin(b = 6)),
+    plot.subtitle = element_markdown(size = 10, color = "#444444", margin = margin(b = 15)),
+    plot.caption = element_markdown(size = 8, color = "#777777", margin = margin(t = 12)),
+    
+    # Legend settings
+    legend.position = "bottom",
+    legend.box = "horizontal",
+    legend.title = element_text(size = 9, face = "bold", color = "#121212"),
+    legend.text = element_text(size = 8, color = "#444444"),
+    legend.margin = margin(t = 10),
+    
+    # Margin spacing
+    plot.margin = margin(20, 20, 20, 20)
+  )
+```
+
+## Interactive Map (Exploration Tool)
+
+Hover over individual counties to view the **dominant ancestry group**, its percentage, the **total ancestry-reporting population**, and a detailed list of the **top three ancestries** in that county.
+
+```{r}
+#| label: interactive-map
+#| out-width: "100%"
+#| out-height: "650px"
+
+# Create color palette factory for Leaflet
+pal_leaflet <- colorFactor(
+  palette = palette_colors,
+  domain = names(palette_colors),
+  levels = names(palette_colors)
+)
+
+# Template popup HTML
+popup_tpl <- paste0(
+  "<div style='font-family: \"Helvetica Neue\", Arial, sans-serif; font-size: 13px; color: #121212; min-width: 210px;'>",
+  "  <h4 style='margin: 0 0 6px 0; font-family: Georgia, serif; border-bottom: 1px solid #ddd; padding-bottom: 4px;'>{NAME}</h4>",
+  "  <div style='margin-bottom: 8px;'>",
+  "    <strong>Dominant Ancestry:</strong> <span style='font-size:14px; color:{color};'><strong>{ancestry_label}</strong></span><br/>",
+  "    <strong>Percentage:</strong> {round(plurality_pct, 1)}% of county population<br/>",
+  "    <strong>Total Pop. Reporting:</strong> {scales::comma(total_ancestry_pop)}",
+  "  </div>",
+  "  <div style='background-color: #f7f7f7; padding: 6px; border-radius: 4px; border: 1px solid #eee;'>",
+  "    <div style='font-weight: bold; font-size: 11px; text-transform: uppercase; color: #666; margin-bottom: 4px;'>Top 3 Reported Groups:</div>",
+  "    {top_3_html}",
+  "  </div>",
+  "</div>"
+)
+
+# Interpolate popups
+popups <- character(nrow(us_counties_wgs84))
+for (i in 1:nrow(us_counties_wgs84)) {
+  row <- us_counties_wgs84[i, ]
+  grp <- as.character(row$legend_group)
+  col <- palette_colors[grp]
+  if (is.na(col)) col <- "#333333"
+  
+  # Format clean name (Middlesex County, MA) using FIPS package helper
+  state_abbrev <- fips_codes |> 
+    filter(state_code == row$STATEFP) |> 
+    pull(state) |> 
+    unique() |> 
+    head(1)
+  
+  clean_name <- paste0(row$NAMELSAD, ", ", state_abbrev)
+  clean_label <- str_remove_all(row$ancestry_label, ":$")
+  
+  popups[i] <- str_glue(
+    popup_tpl,
+    NAME = clean_name,
+    color = col,
+    ancestry_label = clean_label,
+    plurality_pct = row$plurality_pct,
+    total_ancestry_pop = row$total_ancestry_pop,
+    top_3_html = row$top_3_html
+  )
+}
+
+# Generate Leaflet map using HTML5 Canvas rendering for performance
+leaflet(us_counties_wgs84, options = leafletOptions(
+    minZoom = 3, 
+    maxZoom = 15,
+    zoomSnap = 0.5,
+    zoomDelta = 0.5,
+    preferCanvas = TRUE  # Render paths on Canvas instead of SVG to handle rendering smoothly
+  )) |> 
+  # Add CartoDB Positron clean map background
+  addProviderTiles(providers$CartoDB.PositronNoLabels, group = "Base Map") |> 
+  addProviderTiles(providers$CartoDB.PositronOnlyLabels, group = "Base Map Labels") |> 
+  
+  # Render county shapes
+  addPolygons(
+    fillColor = ~pal_leaflet(legend_group),
+    fillOpacity = 0.75,
+    color = "#ffffff", 
+    weight = 0.4, # Thin white county boundary
+    opacity = 0.6,
+    popup = popups,
+    highlightOptions = highlightOptions(
+      weight = 1.5,
+      color = "#121212",
+      fillOpacity = 0.9,
+      bringToFront = TRUE
+    ),
+    group = "Ancestry Counties"
+  ) |> 
+  
+  # Overlay state borders
+  addPolygons(
+    data = us_states_wgs84,
+    fillColor = "transparent",
+    color = "#121212",
+    weight = 1.2,
+    opacity = 0.9,
+    options = pathOptions(interactive = FALSE),
+    group = "State Borders"
+  ) |> 
+  
+  # Muted Legend
+  addLegend(
+    pal = pal_leaflet,
+    values = ~legend_group,
+    opacity = 0.8,
+    title = "Dominant Ancestry Group",
+    position = "bottomright"
+  ) |> 
+  
+  # Focus view on Contiguous US
+  setView(lng = -98.35, lat = 39.50, zoom = 4.0)
+```
+
+:::
+
+## Key National Demographics & Patterns
+*   **The German Heartland:** German ancestry is by far the most widely reported dominant ancestry in the United States, covering a continuous band of census tracts stretching from Pennsylvania, through the Midwest, and into the Great Plains.
+*   **The English West:** English ancestry dominates significant parts of the American West (such as Utah, Idaho, and parts of Oregon) as well as older rural regions of New England.
+*   **The Southern 'American' Belt:** In the American South, particularly along the Appalachian range, the dominant response is simply "American". This represents families who have lived in the U.S. for generations (often of English, Welsh, or Scotch-Irish descent) and identify their heritage primarily with the United States.
+*   **Urban Ethnic Enclaves:** While rural areas present large uniform blocks of single ancestries, urban centers like New York, Boston, Chicago, and Los Angeles are dense patchworks. In the Northeast, Italian and Irish enclaves are prominent. In South Florida and metropolitan New York, West Indian ancestries (e.g. Jamaican, Haitian) dominate many urban tracts.
+*   **Subsaharan African:** Concentrated heavily in urban centers nationwide and rural tracts in the Deep South, reflecting historical migration patterns and modern immigration from various African nations.
